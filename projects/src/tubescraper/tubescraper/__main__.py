@@ -18,7 +18,7 @@ from structlog.contextvars import bind_contextvars
 
 from tubescraper.coreapi import PLATFORM, api_client, fetch_cursor, update_cursor
 from tubescraper.scrape import rescrape_short, scrape_shorts
-from tubescraper.youtube import channel_shorts, keyword_shorts
+from tubescraper.youtube import channel_shorts, channel_url, keyword_shorts
 
 type TargetOrgMapping = dict[str, list[UUID]]
 
@@ -74,23 +74,42 @@ def channels_downloader(
     log = logger.bind()
     channels = preprocess_channel_feeds(channel_feeds)
     for i, (channel, orgs) in enumerate(channels.items()):
+        _ = bind_contextvars(channel_name=channel)
+        url = channel_url(channel)
+        if not url:
+            log.warning(
+                "channel is not a youtube handle or id, skipping",
+                event_metric="channel_invalid",
+                media_feed=channel,
+            )
+            continue
+
         if i > 0:
             sleep_for = random.uniform(10, 20)
             log.info(f"sleeping {sleep_for:.1f}s between channels")
             time.sleep(sleep_for)
 
-        _ = bind_contextvars(channel_name=channel)
         log.info(f"archiving a new channel: {channel}")
 
         try:
+            entries = channel_shorts(url, SHORTS_PER_TARGET)
+        except Exception as ex:
+            # yt-dlp can raise anything, and one bad channel mustn't end the run
+            log.error(
+                "youtube error or media feed probably does not exist, skipping",
+                media_feed=channel,
+                exc_info=ex,
+            )
+            continue
+
+        try:
             cursor = fetch_cursor(channel)
-            entries = channel_shorts(channel, SHORTS_PER_TARGET)
             next_cursor = scrape_shorts(entries, cursor, storage_client, channel, orgs)
             if next_cursor:
                 update_cursor(channel, next_cursor)
         except ValueError as ex:
             log.error(
-                "youtube error or media feed probably does not exist, skipping",
+                "failed to scrape channel, skipping",
                 media_feed=channel,
                 exc_info=ex,
             )

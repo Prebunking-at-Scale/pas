@@ -1,5 +1,6 @@
 import io
 import os
+import re
 import tempfile
 from typing import Any, cast
 
@@ -50,6 +51,19 @@ VIDEO_ERROR_SIGNATURES = (
     "confirm your age",
 )
 
+# Substrings of yt-dlp errors that mean we can't list a channel through any proxy
+CHANNEL_ERROR_SIGNATURES = (
+    "HTTP Error 404",
+    "does not have a shorts tab",
+    "This channel does not exist",
+    "This account has been terminated",
+)
+
+CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
+HANDLE_IN_URL = re.compile(r"youtube\.com/(@[^\s/?#]+)", re.IGNORECASE)
+# YouTube handles are 3 to 30 characters and can use most alphabets
+HANDLE_WITHOUT_AT = re.compile(r"[^\s/?#]{3,30}")
+
 
 def is_proxy_block(ex: BaseException) -> bool:
     """Whether the error looks like YouTube blocking the proxy's IP."""
@@ -70,6 +84,16 @@ def should_retry_video(ex: BaseException) -> bool:
     return isinstance(ex, Exception) and not is_video_error(ex)
 
 
+def is_channel_error(ex: BaseException) -> bool:
+    """Whether the error is about the channel itself, so another proxy won't help."""
+    message = str(ex)
+    return any(signature in message for signature in CHANNEL_ERROR_SIGNATURES)
+
+
+def should_retry_channel(ex: BaseException) -> bool:
+    return isinstance(ex, Exception) and not is_channel_error(ex)
+
+
 def bench_proxy_if_blocked(ex: Exception, proxy_id: int) -> None:
     """Deactivate the proxy for a while if the error looks like an IP block."""
     if is_proxy_block(ex):
@@ -81,14 +105,31 @@ def bench_proxy_if_blocked(ex: Exception, proxy_id: int) -> None:
         proxy_config.bench_proxy(proxy_id, PROXY_BLOCK_BASE, PROXY_BLOCK_MAX)
 
 
-def channel_url(channel: str) -> str:
-    """Build the shorts listing URL for a channel handle or channel ID."""
-    path = channel if channel.startswith("@") else f"channel/{channel}"
-    return f"https://youtube.com/{path}/shorts"
+def channel_url(channel: str) -> str | None:
+    """Build the shorts listing URL for a channel.
+
+    Some channels are saved as a handle without its @, a link or a display name.
+
+    Returns:
+        The URL, or None if the name can't be a handle or an ID."""
+    if CHANNEL_ID.fullmatch(channel):
+        return f"https://youtube.com/channel/{channel}/shorts"
+    if match := HANDLE_IN_URL.search(channel):
+        channel = match.group(1)
+    elif HANDLE_WITHOUT_AT.fullmatch(channel) and not channel.startswith("@"):
+        channel = f"@{channel}"
+    if not channel.startswith("@"):
+        return None
+    return f"https://youtube.com/{channel}/shorts"
 
 
-@retry(reraise=True, stop=stop_after_attempt(3), wait=wait_exponential(min=30, max=120))
-def channel_shorts(channel: str, num: int = 200) -> list[dict[Any, Any]]:
+@retry(
+    reraise=True,
+    retry=retry_if_exception(should_retry_channel),
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(min=30, max=120),
+)
+def channel_shorts(url: str, num: int = 200) -> list[dict[Any, Any]]:
     """fetch channel video entries"""
 
     proxy_addr, proxy_id = proxy_config.get_proxy_details()
@@ -101,7 +142,6 @@ def channel_shorts(channel: str, num: int = 200) -> list[dict[Any, Any]]:
         "max_sleep_interval": 20.0,
         "sleep_interval_requests": 1.0,
         "impersonate": ImpersonateTarget(client="chrome"),
-        "ignoreerrors": "only_download",
         "logtostderr": True,
         "proxy": proxy_addr,
         "lazy_playlist": True,
@@ -112,8 +152,8 @@ def channel_shorts(channel: str, num: int = 200) -> list[dict[Any, Any]]:
     }
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
-            logger.info(f"fetching entries for {channel}")
-            info = ydl.extract_info(channel_url(channel), download=False)
+            logger.info(f"fetching entries for {url}")
+            info = ydl.extract_info(url, download=False)
             proxy_config.proxy_succeeded(proxy_id)
 
             if not info:
