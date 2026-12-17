@@ -7,7 +7,7 @@ import structlog
 import yt_dlp
 from scraper_common import proxy_config
 from structlog.contextvars import bind_contextvars
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 from yt_dlp.networking.impersonate import ImpersonateTarget
 
 logger: structlog.BoundLogger = structlog.get_logger(__name__)
@@ -23,16 +23,56 @@ PROXY_BLOCK_MAX = 6 * 60 * 60
 # Substrings of yt-dlp errors that mean YouTube has flagged the requesting IP,
 # rather than there being a problem with the video itself.
 BLOCK_SIGNATURES = (
-    "Sign in to confirm",
+    # The bot check is "Sign in to confirm you're not a bot" or "... you're human".
+    # Don't match on "Sign in to confirm": age-restricted videos say that too.
+    "not a bot",
+    "re human",
     "HTTP Error 403",
     "HTTP Error 429",
+    "try again later",
+    "rate-limited",
+    "captcha",
+    # Also comes without "try again later". Most videos that fail with it download
+    # through another proxy.
+    "This content isn’t available",
+    "This content isn't available",
 )
+
+GEO_BLOCK_SIGNATURE = "not made this video available in your country"
+
+# Substrings of yt-dlp errors that mean we can't get the video through any proxy,
+# because it has been deleted, removed, made private or age-restricted.
+VIDEO_ERROR_SIGNATURES = (
+    "This video is unavailable",
+    "Video unavailable",
+    "Private video",
+    "This video has been removed",
+    "confirm your age",
+)
+
+
+def is_proxy_block(ex: BaseException) -> bool:
+    """Whether the error looks like YouTube blocking the proxy's IP."""
+    message = str(ex)
+    return any(signature in message for signature in BLOCK_SIGNATURES)
+
+
+def is_video_error(ex: BaseException) -> bool:
+    """Whether the error is about the video itself, so another proxy won't help."""
+    message = str(ex)
+    # Blocks and geo-blocks can come with "Video unavailable"
+    if is_proxy_block(ex) or GEO_BLOCK_SIGNATURE in message:
+        return False
+    return any(signature in message for signature in VIDEO_ERROR_SIGNATURES)
+
+
+def should_retry_video(ex: BaseException) -> bool:
+    return isinstance(ex, Exception) and not is_video_error(ex)
 
 
 def bench_proxy_if_blocked(ex: Exception, proxy_id: int) -> None:
     """Deactivate the proxy for a while if the error looks like an IP block."""
-    message = str(ex)
-    if any(signature in message for signature in BLOCK_SIGNATURES):
+    if is_proxy_block(ex):
         logger.warning(
             "proxy appears blocked by youtube, deactivating",
             event_metric="proxy_blocked",
@@ -138,7 +178,12 @@ def keyword_shorts(keyword, num: int = 200) -> list[dict[Any, Any]]:
     return filtered
 
 
-@retry(reraise=True, stop=stop_after_attempt(3), wait=wait_exponential(min=30, max=120))
+@retry(
+    reraise=True,
+    retry=retry_if_exception(should_retry_video),
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(min=30, max=120),
+)
 def video_details(entry_id: str, buf: io.BytesIO | None = None) -> dict[Any, Any]:
     """Get details about a video. If buf is specified, download the video file
     into the buffer."""

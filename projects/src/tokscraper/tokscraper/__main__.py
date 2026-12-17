@@ -19,6 +19,7 @@ from tokscraper.scrape import (
 
 STORAGE_BUCKET_NAME = os.environ["STORAGE_BUCKET_NAME"]
 STORAGE_PATH_PREFIX = "tokscraper"
+RESCRAPE_COOLDOWN_SECONDS = 60
 
 log_level = pas_setup_structlog()
 logging.getLogger(__name__).setLevel(log_level)
@@ -36,9 +37,10 @@ def rescrape_shorts() -> None:
 
     while True:
         log.info("starting new re-scrape pass")
-        for target in coreapi.api_client.get_rescrape_targets(
+        targets = coreapi.api_client.get_rescrape_targets(
             PLATFORM, min_age_hours=1, limit=100
-        ):
+        )
+        for target in targets:
             try:
                 log.info(f"rescraping {target['id']}")
                 rescrape_short(target)
@@ -49,6 +51,8 @@ def rescrape_shorts() -> None:
                 )
                 continue
             time.sleep(3)
+        log.info("re-scrape pass complete, cooling down", attempted=len(targets))
+        time.sleep(RESCRAPE_COOLDOWN_SECONDS)
 
 
 def channels_downloader(
