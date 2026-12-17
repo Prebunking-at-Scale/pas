@@ -26,8 +26,8 @@ SHORTS_PER_TARGET = 100
 STORAGE_BUCKET_NAME = os.environ["STORAGE_BUCKET_NAME"]
 STORAGE_PATH_PREFIX = "tubescraper"
 
-# How long the rescraper leaves a video alone after trying it, and after YouTube
-# says it's unavailable
+# How long the rescraper leaves a video alone after trying it, and after finding
+# it's unavailable or age-restricted
 RESCRAPE_INTERVAL_SECONDS = 60 * 60
 UNAVAILABLE_INTERVAL_SECONDS = 24 * 60 * 60
 RESCRAPE_COOLDOWN_SECONDS = 60

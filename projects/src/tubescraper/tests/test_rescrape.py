@@ -18,6 +18,7 @@ VIDEO = {"id": "db-1", "source_url": "https://www.youtube.com/watch?v=abc123"}
         ("ERROR: [youtube] abc123: This video is unavailable", False),
         ("ERROR: [youtube] abc123: Video unavailable", False),
         ("ERROR: [youtube] abc123: Private video", False),
+        ("ERROR: [youtube] abc123: Sign in to confirm your age.", False),
         (
             "ERROR: [youtube] abc123: This video has been removed for violating "
             "YouTube's policy on nudity or sexual content",
@@ -25,6 +26,16 @@ VIDEO = {"id": "db-1", "source_url": "https://www.youtube.com/watch?v=abc123"}
         ),
         ("ERROR: [youtube] abc123: Sign in to confirm you’re not a bot.", True),
         ("ERROR: unable to download video data: HTTP Error 403: Forbidden", True),
+        (
+            "ERROR: [youtube] abc123: Video unavailable. This content isn’t "
+            "available, try again later.",
+            True,
+        ),
+        (
+            "ERROR: [youtube] abc123: Video unavailable. The uploader has not made "
+            "this video available in your country",
+            True,
+        ),
         ("ERROR: [youtube] abc123: This page is currently unavailable", True),
     ],
 )

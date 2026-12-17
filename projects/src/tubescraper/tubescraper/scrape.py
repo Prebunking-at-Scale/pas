@@ -14,7 +14,7 @@ from tubescraper.coreapi import (
     register_download,
     update_video_stats,
 )
-from tubescraper.youtube import is_video_unavailable, video_details
+from tubescraper.youtube import is_video_error, video_details
 
 logger: structlog.BoundLogger = structlog.get_logger(__name__)
 
@@ -27,12 +27,12 @@ def rescrape_short(video: dict[Any, Any]) -> bool:
     """Update the stats of a video we already have.
 
     Returns:
-        False if YouTube says the video is unavailable, True otherwise."""
+        False if the video is unavailable or age-restricted, True otherwise."""
     available = True
     try:
         details = video_details(video["source_url"])
     except Exception as ex:
-        available = not is_video_unavailable(ex)
+        available = not is_video_error(ex)
         # Still send an update, so the API records that we tried
         details = {}
     update_video_stats(details, video["id"])
