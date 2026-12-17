@@ -28,6 +28,21 @@ BLOCK_SIGNATURES = (
     "HTTP Error 429",
 )
 
+# Substrings of yt-dlp errors that mean the video has been deleted, removed or
+# made private.
+UNAVAILABLE_SIGNATURES = (
+    "This video is unavailable",
+    "Video unavailable",
+    "Private video",
+    "This video has been removed",
+)
+
+
+def is_video_unavailable(ex: Exception) -> bool:
+    """Whether the error says the video is gone, rather than that we were blocked."""
+    message = str(ex)
+    return any(signature in message for signature in UNAVAILABLE_SIGNATURES)
+
 
 def bench_proxy_if_blocked(ex: Exception, proxy_id: int) -> None:
     """Deactivate the proxy for a while if the error looks like an IP block."""

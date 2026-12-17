@@ -26,6 +26,15 @@ SHORTS_PER_TARGET = 100
 STORAGE_BUCKET_NAME = os.environ["STORAGE_BUCKET_NAME"]
 STORAGE_PATH_PREFIX = "tubescraper"
 
+# How long the rescraper leaves a video alone after trying it, and after YouTube
+# says it's unavailable
+RESCRAPE_INTERVAL_SECONDS = 60 * 60
+UNAVAILABLE_INTERVAL_SECONDS = 24 * 60 * 60
+RESCRAPE_COOLDOWN_SECONDS = 60
+# Used when every target was skipped, so we don't ask the API for the same list
+# every minute
+RESCRAPE_IDLE_COOLDOWN_SECONDS = 30 * 60
+
 log_level = pas_setup_structlog()
 logging.getLogger(__name__).setLevel(log_level)
 logger: structlog.BoundLogger = structlog.get_logger(__name__)
@@ -125,24 +134,51 @@ def keywords_downloader(
             continue
 
 
-def rescrape_shorts() -> None:
-    log = logger.bind()
+def rescrape_pass(skip_until: dict[str, float]) -> int:
+    """Rescrape the current targets once.
 
+    The API picks targets by how long ago their stats last changed, so a video that
+    is unavailable or whose stats stay the same is returned on every pass. skip_until
+    holds the time.monotonic() value at which each video can be tried again.
+
+    Returns:
+        The number of videos we tried to rescrape."""
+    log = logger.bind()
+    attempted = 0
+    skipped = 0
+    for target in api_client.get_rescrape_targets(PLATFORM, min_age_hours=1, limit=100):
+        video_id = target["id"]
+        if time.monotonic() < skip_until.get(video_id, 0):
+            skipped += 1
+            continue
+
+        attempted += 1
+        skip_until[video_id] = time.monotonic() + RESCRAPE_INTERVAL_SECONDS
+        try:
+            log.info(f"rescraping {video_id}")
+            if not rescrape_short(target):
+                skip_until[video_id] = time.monotonic() + UNAVAILABLE_INTERVAL_SECONDS
+        except ValueError as ex:
+            log.error(
+                "youtube error or rescrape failed",
+                exc_info=ex,
+            )
+            continue
+        time.sleep(random.uniform(5, 15))
+    log.info(
+        "re-scrape pass complete, cooling down", attempted=attempted, skipped=skipped
+    )
+    return attempted
+
+
+def rescrape_shorts() -> None:
+    skip_until: dict[str, float] = {}
     while True:
-        log.info("starting new re-scrape pass")
-        for target in api_client.get_rescrape_targets(PLATFORM, min_age_hours=1, limit=100):
-            try:
-                log.info(f"rescraping {target['id']}")
-                rescrape_short(target)
-            except ValueError as ex:
-                log.error(
-                    "youtube error or rescrape failed",
-                    exc_info=ex,
-                )
-                continue
-            time.sleep(random.uniform(5, 15))
-        log.info("re-scrape pass complete, cooling down")
-        time.sleep(60)
+        logger.info("starting new re-scrape pass")
+        attempted = rescrape_pass(skip_until)
+        time.sleep(
+            RESCRAPE_COOLDOWN_SECONDS if attempted else RESCRAPE_IDLE_COOLDOWN_SECONDS
+        )
 
 
 @click.group()
